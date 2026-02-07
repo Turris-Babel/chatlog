@@ -84,6 +84,13 @@ func (r *Repository) GetContact(ctx context.Context, key string) (*model.Contact
 }
 
 func (r *Repository) GetContacts(ctx context.Context, key string, limit, offset int) ([]*model.Contact, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
 	ret := make([]*model.Contact, 0)
 	if key != "" {
 		ret = r.findContacts(key)

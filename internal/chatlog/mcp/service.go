@@ -14,6 +14,12 @@ import (
 	"github.com/sjzar/chatlog/pkg/util"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog/log"
+)
+
+const (
+	defaultMCPQueryLimit = 100
+	maxMCPQueryLimit     = 1000
 )
 
 type Service struct {
@@ -58,9 +64,24 @@ func (s *Service) worker() {
 			if !ok {
 				return
 			}
-			s.processMCP(p.Session, p.Request)
+			s.safeProcessMCP(p.Session, p.Request)
 		}
 	}
+}
+
+func (s *Service) safeProcessMCP(session *mcp.Session, req *mcp.Request) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error().Interface("panic", r).Msg("MCP worker panic recovered")
+			if session != nil {
+				session.WriteError(req, mcp.ErrInternalError)
+			}
+		}
+	}()
+	if session == nil || req == nil {
+		return
+	}
+	s.processMCP(session, req)
 }
 
 func (s *Service) HandleSSE(c *gin.Context) {
@@ -102,6 +123,8 @@ func (s *Service) processMCP(session *mcp.Session, req *mcp.Request) {
 		err = s.resourcesRead(session, req)
 	case mcp.MethodPing:
 		err = s.sendCustomParams(session, req, struct{}{})
+	default:
+		err = mcp.ErrMethodNotFound
 	}
 
 	if err != nil {
@@ -128,14 +151,21 @@ func (s *Service) toolsCall(session *mcp.Session, req *mcp.Request) error {
 	}
 
 	buf := &bytes.Buffer{}
+	args := callReq.Arguments
+	if args == nil {
+		args = mcp.M{}
+	}
+
 	switch callReq.Name {
 	case "query_contact":
-		query := ""
-		if v, ok := callReq.Arguments["query"]; ok {
-			query = v.(string)
+		query, _, err := getOptionalStringArg(args, "query")
+		if err != nil {
+			return mcp.ErrInvalidParams
 		}
-		limit := util.MustAnyToInt(callReq.Arguments["limit"])
-		offset := util.MustAnyToInt(callReq.Arguments["offset"])
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(args["limit"]),
+			util.MustAnyToInt(args["offset"]),
+		)
 		list, err := s.db.GetContacts(query, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取联系人列表: %v", err)
@@ -145,12 +175,14 @@ func (s *Service) toolsCall(session *mcp.Session, req *mcp.Request) error {
 			buf.WriteString(fmt.Sprintf("%s,%s,%s,%s\n", contact.UserName, contact.Alias, contact.Remark, contact.NickName))
 		}
 	case "query_chat_room":
-		query := ""
-		if v, ok := callReq.Arguments["query"]; ok {
-			query = v.(string)
+		query, _, err := getOptionalStringArg(args, "query")
+		if err != nil {
+			return mcp.ErrInvalidParams
 		}
-		limit := util.MustAnyToInt(callReq.Arguments["limit"])
-		offset := util.MustAnyToInt(callReq.Arguments["offset"])
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(args["limit"]),
+			util.MustAnyToInt(args["offset"]),
+		)
 		list, err := s.db.GetChatRooms(query, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取群聊列表: %v", err)
@@ -160,12 +192,14 @@ func (s *Service) toolsCall(session *mcp.Session, req *mcp.Request) error {
 			buf.WriteString(fmt.Sprintf("%s,%s,%s,%s,%d\n", chatRoom.Name, chatRoom.Remark, chatRoom.NickName, chatRoom.Owner, len(chatRoom.Users)))
 		}
 	case "query_recent_chat":
-		query := ""
-		if v, ok := callReq.Arguments["query"]; ok {
-			query = v.(string)
+		query, _, err := getOptionalStringArg(args, "query")
+		if err != nil {
+			return mcp.ErrInvalidParams
 		}
-		limit := util.MustAnyToInt(callReq.Arguments["limit"])
-		offset := util.MustAnyToInt(callReq.Arguments["offset"])
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(args["limit"]),
+			util.MustAnyToInt(args["offset"]),
+		)
 		data, err := s.db.GetSessions(query, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取会话列表: %v", err)
@@ -175,23 +209,22 @@ func (s *Service) toolsCall(session *mcp.Session, req *mcp.Request) error {
 			buf.WriteString("\n")
 		}
 	case "chatlog":
-		if callReq.Arguments == nil {
+		_time, exists, err := getOptionalStringArg(args, "time")
+		if err != nil || !exists {
 			return mcp.ErrInvalidParams
-		}
-		_time := ""
-		if v, ok := callReq.Arguments["time"]; ok {
-			_time = v.(string)
 		}
 		start, end, ok := util.TimeRangeOf(_time)
 		if !ok {
-			return fmt.Errorf("无法解析时间范围")
+			return mcp.ErrInvalidParams
 		}
-		talker := ""
-		if v, ok := callReq.Arguments["talker"]; ok {
-			talker = v.(string)
+		talker, _, err := getOptionalStringArg(args, "talker")
+		if err != nil {
+			return mcp.ErrInvalidParams
 		}
-		limit := util.MustAnyToInt(callReq.Arguments["limit"])
-		offset := util.MustAnyToInt(callReq.Arguments["offset"])
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(args["limit"]),
+			util.MustAnyToInt(args["offset"]),
+		)
 		messages, err := s.db.GetMessages(start, end, talker, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取聊天记录: %v", err)
@@ -228,8 +261,12 @@ func (s *Service) resourcesRead(session *mcp.Session, req *mcp.Request) error {
 	buf := &bytes.Buffer{}
 	switch u.Scheme {
 	case "contact":
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(u.Query().Get("limit")),
+			util.MustAnyToInt(u.Query().Get("offset")),
+		)
 
-		list, err := s.db.GetContacts(u.Host, 0, 0)
+		list, err := s.db.GetContacts(u.Host, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取联系人列表: %v", err)
 		}
@@ -238,7 +275,11 @@ func (s *Service) resourcesRead(session *mcp.Session, req *mcp.Request) error {
 			buf.WriteString(fmt.Sprintf("%s,%s,%s,%s\n", contact.UserName, contact.Alias, contact.Remark, contact.NickName))
 		}
 	case "chatroom":
-		list, err := s.db.GetChatRooms(u.Host, 0, 0)
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(u.Query().Get("limit")),
+			util.MustAnyToInt(u.Query().Get("offset")),
+		)
+		list, err := s.db.GetChatRooms(u.Host, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取群聊列表: %v", err)
 		}
@@ -247,7 +288,11 @@ func (s *Service) resourcesRead(session *mcp.Session, req *mcp.Request) error {
 			buf.WriteString(fmt.Sprintf("%s,%s,%s,%s,%d\n", chatRoom.Name, chatRoom.Remark, chatRoom.NickName, chatRoom.Owner, len(chatRoom.Users)))
 		}
 	case "session":
-		data, err := s.db.GetSessions("", 0, 0)
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(u.Query().Get("limit")),
+			util.MustAnyToInt(u.Query().Get("offset")),
+		)
+		data, err := s.db.GetSessions("", limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取会话列表: %v", err)
 		}
@@ -258,10 +303,12 @@ func (s *Service) resourcesRead(session *mcp.Session, req *mcp.Request) error {
 	case "chatlog":
 		start, end, ok := util.TimeRangeOf(strings.TrimPrefix(u.Path, "/"))
 		if !ok {
-			return fmt.Errorf("无法解析时间范围")
+			return mcp.ErrInvalidParams
 		}
-		limit := util.MustAnyToInt(u.Query().Get("limit"))
-		offset := util.MustAnyToInt(u.Query().Get("offset"))
+		limit, offset := sanitizeLimitOffset(
+			util.MustAnyToInt(u.Query().Get("limit")),
+			util.MustAnyToInt(u.Query().Get("offset")),
+		)
 		messages, err := s.db.GetMessages(start, end, u.Host, limit, offset)
 		if err != nil {
 			return fmt.Errorf("无法获取聊天记录: %v", err)
@@ -311,4 +358,29 @@ func parseParams[T any](params interface{}) (*T, error) {
 	}
 
 	return &result, nil
+}
+
+func getOptionalStringArg(args mcp.M, key string) (string, bool, error) {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return "", false, nil
+	}
+	str, ok := v.(string)
+	if !ok {
+		return "", false, fmt.Errorf("argument %q must be string", key)
+	}
+	return strings.TrimSpace(str), true, nil
+}
+
+func sanitizeLimitOffset(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = defaultMCPQueryLimit
+	}
+	if limit > maxMCPQueryLimit {
+		limit = maxMCPQueryLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
 }

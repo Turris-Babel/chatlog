@@ -70,6 +70,12 @@ func (r *Repository) initChatRoomCache(ctx context.Context) error {
 }
 
 func (r *Repository) GetChatRooms(ctx context.Context, key string, limit, offset int) ([]*model.ChatRoom, error) {
+	if limit < 0 {
+		limit = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
 
 	ret := make([]*model.ChatRoom, 0)
 	if key != "" {

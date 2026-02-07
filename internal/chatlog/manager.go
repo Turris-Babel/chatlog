@@ -307,7 +307,7 @@ func (m *Manager) CommandDecrypt(dataDir string, workDir string, key string, pla
 	return nil
 }
 
-func (m *Manager) CommandHTTPServer(addr string, dataDir string, workDir string, platform string, version int) error {
+func (m *Manager) CommandHTTPServer(addr string, dataDir string, workDir string, platform string, version int, allowRemote bool) error {
 
 	if addr == "" {
 		addr = "127.0.0.1:5030"
@@ -330,6 +330,7 @@ func (m *Manager) CommandHTTPServer(addr string, dataDir string, workDir string,
 	m.ctx.WorkDir = workDir
 	m.ctx.Platform = platform
 	m.ctx.Version = version
+	m.ctx.AllowRemoteHTTP = allowRemote
 
 	// 如果是 4.0 版本，更新下 xorkey
 	if m.ctx.Version == 4 && m.ctx.DataDir != "" {

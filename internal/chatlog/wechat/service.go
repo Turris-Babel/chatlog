@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,7 +135,12 @@ func (s *Service) DecryptDBFile(dbFile string) error {
 		return err
 	}
 
-	output := filepath.Join(s.ctx.WorkDir, dbFile[len(s.ctx.DataDir):])
+	relPath, err := filepath.Rel(s.ctx.DataDir, dbFile)
+	if err != nil || relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("invalid db file path: %s", dbFile)
+	}
+
+	output := filepath.Join(s.ctx.WorkDir, relPath)
 	if err := util.PrepareDir(filepath.Dir(output)); err != nil {
 		return err
 	}
@@ -144,8 +150,13 @@ func (s *Service) DecryptDBFile(dbFile string) error {
 	if err != nil {
 		return fmt.Errorf("failed to create output file: %v", err)
 	}
+	shouldCommit := false
 	defer func() {
 		outputFile.Close()
+		if !shouldCommit {
+			_ = os.Remove(outputTemp)
+			return
+		}
 		if err := os.Rename(outputTemp, output); err != nil {
 			log.Debug().Err(err).Msgf("failed to rename %s to %s", outputTemp, output)
 		}
@@ -153,15 +164,21 @@ func (s *Service) DecryptDBFile(dbFile string) error {
 
 	if err := decryptor.Decrypt(context.Background(), dbFile, s.ctx.DataKey, outputFile); err != nil {
 		if err == errors.ErrAlreadyDecrypted {
-			if data, err := os.ReadFile(dbFile); err == nil {
-				outputFile.Write(data)
+			data, readErr := os.ReadFile(dbFile)
+			if readErr != nil {
+				return readErr
 			}
+			if _, writeErr := outputFile.Write(data); writeErr != nil {
+				return writeErr
+			}
+			shouldCommit = true
 			return nil
 		}
 		log.Err(err).Msgf("failed to decrypt %s", dbFile)
 		return err
 	}
 
+	shouldCommit = true
 	log.Debug().Msgf("Decrypted %s to %s", dbFile, output)
 
 	return nil

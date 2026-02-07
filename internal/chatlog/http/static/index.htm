@@ -348,6 +348,19 @@
             <div class="tab" data-tab="chatlog">聊天记录</div>
           </div>
 
+          <div class="form-group">
+            <label for="api-token"
+              >访问令牌（X-Chatlog-Token）：<span class="required-field"
+                >*</span
+              ></label
+            >
+            <input
+              type="password"
+              id="api-token"
+              placeholder="启动服务日志中可查看 Token"
+            />
+          </div>
+
           <!-- 会话查询表单 -->
           <div class="tab-content active" id="session-tab">
             <div class="api-description">
@@ -569,8 +582,8 @@
 
           // 清空结果区域
           document.getElementById("result-wrapper").style.display = "none";
-          document.getElementById("api-result").innerHTML =
-            "<p>查询结果将显示在这里...</p>";
+          document.getElementById("api-result").textContent =
+            "查询结果将显示在这里...";
           document.getElementById("request-url").textContent = "";
           document.getElementById("error-message").style.display = "none";
           document.getElementById("error-message").textContent = "";
@@ -578,6 +591,12 @@
       });
 
       // API 测试功能
+      const tokenInput = document.getElementById("api-token");
+      tokenInput.value = localStorage.getItem("chatlog_api_token") || "";
+      tokenInput.addEventListener("change", function () {
+        localStorage.setItem("chatlog_api_token", tokenInput.value.trim());
+      });
+
       document
         .getElementById("test-api")
         .addEventListener("click", async function () {
@@ -594,6 +613,13 @@
             const activeTab = document
               .querySelector(".tab.active")
               .getAttribute("data-tab");
+            const authToken = tokenInput.value.trim();
+            if (!authToken) {
+              errorMessage.textContent =
+                "错误: 请输入访问令牌（X-Chatlog-Token）";
+              errorMessage.style.display = "block";
+              return;
+            }
             let url = "/api/v1/";
             let params = new URLSearchParams();
 
@@ -666,10 +692,14 @@
             resultWrapper.style.display = "block";
 
             // 显示加载中
-            resultContainer.innerHTML = '<div class="loading">加载中</div>';
+            resultContainer.textContent = "加载中...";
 
             // 发送请求
-            const response = await fetch(apiUrl);
+            const response = await fetch(apiUrl, {
+              headers: {
+                "X-Chatlog-Token": authToken,
+              },
+            });
 
             if (!response.ok) {
               throw new Error(`HTTP error! Status: ${response.status}`);
@@ -682,14 +712,14 @@
             if (contentType && contentType.includes("application/json")) {
               // 如果是JSON，格式化显示
               result = await response.json();
-              resultContainer.innerHTML = JSON.stringify(result, null, 2);
+              resultContainer.textContent = JSON.stringify(result, null, 2);
             } else {
               // 其他格式直接显示文本
               result = await response.text();
-              resultContainer.innerHTML = result;
+              resultContainer.textContent = result;
             }
           } catch (error) {
-            resultContainer.innerHTML = "";
+            resultContainer.textContent = "";
             errorMessage.textContent = `查询出错: ${error.message}`;
             errorMessage.style.display = "block";
             console.error("API查询出错:", error);

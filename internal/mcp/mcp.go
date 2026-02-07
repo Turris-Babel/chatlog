@@ -2,7 +2,9 @@ package mcp
 
 import (
 	"io"
+	"mime"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/gin-gonic/gin"
@@ -77,6 +79,21 @@ func (m *MCP) HandleMessages(c *gin.Context) {
 		c.Abort()
 		return
 	}
+	if !session.MatchRequest(c) {
+		c.JSON(http.StatusForbidden, ErrSessionNotFound.JsonRPC())
+		c.Abort()
+		return
+	}
+
+	contentType := strings.TrimSpace(c.GetHeader("Content-Type"))
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "application/json" {
+		c.JSON(http.StatusUnsupportedMediaType, ErrInvalidRequest.JsonRPC())
+		c.Abort()
+		return
+	}
+
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20) // 1 MB
 
 	var req Request
 	if err := c.ShouldBindJSON(&req); err != nil {

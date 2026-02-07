@@ -22,7 +22,6 @@ func NewSSEWriter(c *gin.Context, id string) *SSEWriter {
 	c.Writer.Header().Set("Content-Type", SSEContentType)
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
 	c.Writer.Flush()
 
 	w := &SSEWriter{

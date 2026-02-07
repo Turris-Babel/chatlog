@@ -44,12 +44,29 @@ func (e *Error) JsonRPC() Response {
 }
 
 func NewErrorResponse(id interface{}, code int, err error) *Response {
+	if mcpErr, ok := err.(*Error); ok {
+		return &Response{
+			JsonRPC: JsonRPCVersion,
+			ID:      id,
+			Error: &Error{
+				Code:    mcpErr.Code,
+				Message: mcpErr.Message,
+				Data:    mcpErr.Data,
+			},
+		}
+	}
+
+	message := ErrInternalError.Message
+	if code < 500 && err != nil {
+		message = err.Error()
+	}
+
 	return &Response{
 		JsonRPC: JsonRPCVersion,
 		ID:      id,
 		Error: &Error{
 			Code:    code,
-			Message: err.Error(),
+			Message: message,
 		},
 	}
 }
