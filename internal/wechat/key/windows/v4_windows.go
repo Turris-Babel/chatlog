@@ -185,7 +185,7 @@ func (e *V4Extractor) worker(ctx context.Context, handle windows.Handle, memoryC
 					if key := e.validateKey(handle, ptrValue); key != "" {
 						select {
 						case resultChannel <- key:
-							log.Debug().Msg("Valid key found: " + key)
+							log.Debug().Msg("Valid key found")
 							return
 						default:
 						}

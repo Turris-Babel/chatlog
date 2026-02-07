@@ -53,7 +53,7 @@ func RecoveryMiddleware() gin.HandlerFunc {
 				log.Err(err).Msg("PANIC RECOVERED")
 
 				// 返回 500 错误
-				c.JSON(http.StatusInternalServerError, err)
+				Err(c, err)
 				c.Abort()
 			}
 		}()

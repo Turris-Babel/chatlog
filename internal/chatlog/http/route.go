@@ -15,12 +15,25 @@ import (
 	"github.com/sjzar/chatlog/pkg/util/silk"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog/log"
 )
 
 // EFS holds embedded file system data for static assets.
 //
 //go:embed static
 var EFS embed.FS
+
+const (
+	DefaultQueryLimit = 100
+	MaxQueryLimit     = 1000
+)
+
+var mediaRootWhitelist = map[string]struct{}{
+	"msg":         {},
+	"FileStorage": {},
+	"Message":     {},
+	"db_storage":  {},
+}
 
 func (s *Service) initRouter() {
 
@@ -38,17 +51,20 @@ func (s *Service) initRouter() {
 	router.GET("/voice/:key", s.GetVoice)
 	router.GET("/data/*path", s.GetMediaData)
 
-	// MCP Server
+	protected := router.Group("/")
+	protected.Use(s.AuthMiddleware())
+
+	// MCP Server (protected)
 	{
-		router.GET("/sse", s.mcp.HandleSSE)
-		router.POST("/messages", s.mcp.HandleMessages)
+		protected.GET("/sse", s.mcp.HandleSSE)
+		protected.POST("/messages", s.mcp.HandleMessages)
 		// mcp inspector is shit
 		// https://github.com/modelcontextprotocol/inspector/blob/aeaf32f/server/src/index.ts#L155
-		router.POST("/message", s.mcp.HandleMessages)
+		protected.POST("/message", s.mcp.HandleMessages)
 	}
 
-	// API V1 Router
-	api := router.Group("/api/v1")
+	// API V1 Router (protected)
+	api := protected.Group("/api/v1")
 	{
 		api.GET("/chatlog", s.GetChatlog)
 		api.GET("/contact", s.GetContacts)
@@ -65,7 +81,7 @@ func (s *Service) NoRoute(c *gin.Context) {
 	path := c.Request.URL.Path
 	switch {
 	case strings.HasPrefix(path, "/api"), strings.HasPrefix(path, "/static"):
-		c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
+		errors.Err(c, errors.New(nil, http.StatusNotFound, "not found"))
 	default:
 		c.Header("Cache-Control", "no-cache, no-store, max-age=0, must-revalidate, value")
 		c.Redirect(http.StatusFound, "/")
@@ -91,14 +107,9 @@ func (s *Service) GetChatlog(c *gin.Context) {
 	start, end, ok := util.TimeRangeOf(q.Time)
 	if !ok {
 		errors.Err(c, errors.InvalidArg("time"))
+		return
 	}
-	if q.Limit < 0 {
-		q.Limit = 0
-	}
-
-	if q.Offset < 0 {
-		q.Offset = 0
-	}
+	q.Limit, q.Offset = normalizePagination(q.Limit, q.Offset)
 
 	messages, err := s.db.GetMessages(start, end, q.Talker, q.Limit, q.Offset)
 	if err != nil {
@@ -130,6 +141,7 @@ func (s *Service) GetContacts(c *gin.Context) {
 
 	q := struct {
 		Key    string `form:"key"`
+		Query  string `form:"query"`
 		Limit  int    `form:"limit"`
 		Offset int    `form:"offset"`
 		Format string `form:"format"`
@@ -139,6 +151,8 @@ func (s *Service) GetContacts(c *gin.Context) {
 		errors.Err(c, err)
 		return
 	}
+	q.Key = normalizeSearchKey(q.Key, q.Query)
+	q.Limit, q.Offset = normalizePagination(q.Limit, q.Offset)
 
 	list, err := s.db.GetContacts(q.Key, q.Limit, q.Offset)
 	if err != nil {
@@ -175,6 +189,7 @@ func (s *Service) GetChatRooms(c *gin.Context) {
 
 	q := struct {
 		Key    string `form:"key"`
+		Query  string `form:"query"`
 		Limit  int    `form:"limit"`
 		Offset int    `form:"offset"`
 		Format string `form:"format"`
@@ -184,6 +199,8 @@ func (s *Service) GetChatRooms(c *gin.Context) {
 		errors.Err(c, err)
 		return
 	}
+	q.Key = normalizeSearchKey(q.Key, q.Query)
+	q.Limit, q.Offset = normalizePagination(q.Limit, q.Offset)
 
 	list, err := s.db.GetChatRooms(q.Key, q.Limit, q.Offset)
 	if err != nil {
@@ -219,6 +236,7 @@ func (s *Service) GetSessions(c *gin.Context) {
 
 	q := struct {
 		Key    string `form:"key"`
+		Query  string `form:"query"`
 		Limit  int    `form:"limit"`
 		Offset int    `form:"offset"`
 		Format string `form:"format"`
@@ -228,6 +246,8 @@ func (s *Service) GetSessions(c *gin.Context) {
 		errors.Err(c, err)
 		return
 	}
+	q.Key = normalizeSearchKey(q.Key, q.Query)
+	q.Limit, q.Offset = normalizePagination(q.Limit, q.Offset)
 
 	sessions, err := s.db.GetSessions(q.Key, q.Limit, q.Offset)
 	if err != nil {
@@ -306,14 +326,14 @@ func (s *Service) GetMedia(c *gin.Context, _type string) {
 }
 
 func (s *Service) GetMediaData(c *gin.Context) {
-	relativePath := filepath.Clean(c.Param("path"))
-
-	absolutePath := filepath.Join(s.ctx.DataDir, relativePath)
+	absolutePath, err := s.resolveMediaPath(c.Param("path"))
+	if err != nil {
+		errors.Err(c, err)
+		return
+	}
 
 	if _, err := os.Stat(absolutePath); os.IsNotExist(err) {
-		c.JSON(http.StatusNotFound, gin.H{
-			"error": "File not found",
-		})
+		errors.Err(c, errors.New(nil, http.StatusNotFound, "file not found"))
 		return
 	}
 
@@ -362,4 +382,86 @@ func (s *Service) HandleVoice(c *gin.Context, data []byte) {
 		return
 	}
 	c.Data(http.StatusOK, "audio/mp3", out)
+}
+
+func normalizePagination(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = DefaultQueryLimit
+	}
+	if limit > MaxQueryLimit {
+		limit = MaxQueryLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+func normalizeSearchKey(key, query string) string {
+	key = strings.TrimSpace(key)
+	if key != "" {
+		return key
+	}
+	return strings.TrimSpace(query)
+}
+
+func (s *Service) resolveMediaPath(requestPath string) (string, error) {
+	if strings.TrimSpace(s.ctx.DataDir) == "" {
+		return "", errors.InvalidArg("data_dir")
+	}
+
+	rawPath := strings.TrimSpace(requestPath)
+	relativePath := strings.TrimPrefix(rawPath, "/")
+	relativePath = filepath.Clean(relativePath)
+	if relativePath == "" || relativePath == "." || relativePath == ".." {
+		return "", invalidMediaPath(rawPath, "empty path")
+	}
+
+	if filepath.IsAbs(relativePath) || filepath.VolumeName(relativePath) != "" {
+		return "", invalidMediaPath(rawPath, "absolute path is not allowed")
+	}
+	if strings.HasPrefix(relativePath, ".."+string(filepath.Separator)) {
+		return "", invalidMediaPath(rawPath, "parent path traversal detected")
+	}
+
+	parts := strings.Split(relativePath, string(filepath.Separator))
+	if len(parts) == 0 {
+		return "", invalidMediaPath(rawPath, "invalid path segments")
+	}
+	if _, ok := mediaRootWhitelist[parts[0]]; !ok {
+		return "", invalidMediaPath(rawPath, "non-whitelisted media root")
+	}
+
+	dataDirAbs, err := filepath.Abs(s.ctx.DataDir)
+	if err != nil {
+		return "", errors.InvalidArg("data_dir")
+	}
+	dataDirResolved := dataDirAbs
+	if resolved, resolveErr := filepath.EvalSymlinks(dataDirAbs); resolveErr == nil {
+		dataDirResolved = resolved
+	}
+
+	targetAbs, err := filepath.Abs(filepath.Join(dataDirAbs, relativePath))
+	if err != nil {
+		return "", invalidMediaPath(rawPath, "path resolution failed")
+	}
+
+	rel, err := filepath.Rel(dataDirAbs, targetAbs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", invalidMediaPath(rawPath, "path escapes data directory")
+	}
+
+	if resolvedAbs, err := filepath.EvalSymlinks(targetAbs); err == nil {
+		resolvedRel, relErr := filepath.Rel(dataDirResolved, resolvedAbs)
+		if relErr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
+			return "", invalidMediaPath(rawPath, "symlink escape detected")
+		}
+	}
+
+	return targetAbs, nil
+}
+
+func invalidMediaPath(path string, reason string) error {
+	log.Warn().Str("path", path).Str("reason", reason).Msg("Rejected media path")
+	return errors.InvalidArg("path")
 }

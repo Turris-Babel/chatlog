@@ -1,6 +1,9 @@
 package ctx
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
 	"sync"
 	"time"
 
@@ -24,6 +27,7 @@ type Context struct {
 	FullVersion string
 	DataDir     string
 	DataKey     string
+	APIToken    string
 	DataUsage   string
 
 	// 工作目录相关状态
@@ -33,6 +37,8 @@ type Context struct {
 	// HTTP服务相关状态
 	HTTPEnabled bool
 	HTTPAddr    string
+	// 允许非回环地址绑定（危险选项）
+	AllowRemoteHTTP bool
 
 	// 自动解密
 	AutoDecrypt bool
@@ -62,6 +68,7 @@ func (c *Context) loadConfig() {
 	conf := c.conf.GetConfig()
 	c.History = conf.ParseHistory()
 	c.SwitchHistory(conf.LastAccount)
+	c.ensureAPIToken()
 	c.Refresh()
 }
 
@@ -79,6 +86,7 @@ func (c *Context) SwitchHistory(account string) {
 		c.Version = history.Version
 		c.FullVersion = history.FullVersion
 		c.DataKey = history.DataKey
+		c.APIToken = history.APIToken
 		c.DataDir = history.DataDir
 		c.WorkDir = history.WorkDir
 		c.HTTPEnabled = history.HTTPEnabled
@@ -89,11 +97,13 @@ func (c *Context) SwitchHistory(account string) {
 		c.Version = 0
 		c.FullVersion = ""
 		c.DataKey = ""
+		c.APIToken = ""
 		c.DataDir = ""
 		c.WorkDir = ""
 		c.HTTPEnabled = false
 		c.HTTPAddr = ""
 	}
+	c.ensureAPIToken()
 }
 
 func (c *Context) SwitchCurrent(info *wechat.Account) {
@@ -169,6 +179,28 @@ func (c *Context) SetAutoDecrypt(enabled bool) {
 	c.UpdateConfig()
 }
 
+func (c *Context) ensureAPIToken() {
+	if c.APIToken != "" {
+		return
+	}
+
+	token, err := generateAPIToken()
+	if err != nil {
+		// Fallback token to avoid breaking startup; cryptographic randomness is preferred.
+		token = fmt.Sprintf("chatlog-%d", time.Now().UnixNano())
+	}
+	c.APIToken = token
+	c.UpdateConfig()
+}
+
+func generateAPIToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
 // 更新配置
 func (c *Context) UpdateConfig() {
 	pconf := conf.ProcessConfig{
@@ -179,6 +211,7 @@ func (c *Context) UpdateConfig() {
 		FullVersion: c.FullVersion,
 		DataDir:     c.DataDir,
 		DataKey:     c.DataKey,
+		APIToken:    c.APIToken,
 		WorkDir:     c.WorkDir,
 		HTTPEnabled: c.HTTPEnabled,
 		HTTPAddr:    c.HTTPAddr,

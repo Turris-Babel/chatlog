@@ -140,6 +140,8 @@ macOS 用户在获取密钥前需要临时关闭 SIP（系统完整性保护）�
 
 启动 HTTP 服务后（默认地址 `http://127.0.0.1:5030`），可通过以下 API 访问数据：
 
+> 🔐 安全说明：`/api/v1/*` 接口默认需要请求头 `X-Chatlog-Token`（启动日志仅显示掩码，真实值保存在配置里的 `history[].api_token`）
+
 ### 聊天记录查询
 
 ```
@@ -169,6 +171,8 @@ Chatlog 支持 MCP (Model Context Protocol) SSE 协议，可与支持 MCP 的 AI
 ```
 GET /sse
 ```
+
+> 🔐 安全说明：`/sse`、`/message`、`/messages` 也需要请求头 `X-Chatlog-Token`
 
 ### 快速集成
 

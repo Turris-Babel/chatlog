@@ -82,6 +82,7 @@ func Load(conf interface{}) error {
 		if err := viper.SafeWriteConfig(); err != nil {
 			return err
 		}
+		secureConfigFilePermissions()
 	}
 	if err := viper.Unmarshal(conf); err != nil {
 		return err
@@ -111,6 +112,7 @@ func SetConfig(key string, value interface{}) error {
 	if err := viper.WriteConfig(); err != nil {
 		return err
 	}
+	secureConfigFilePermissions()
 	return nil
 }
 
@@ -120,7 +122,11 @@ func ResetConfig() error {
 	viper.SetConfigName(ConfigName)
 	viper.SetConfigType(ConfigType)
 	viper.AddConfigPath(ConfigPath)
-	return viper.WriteConfig()
+	if err := viper.WriteConfig(); err != nil {
+		return err
+	}
+	secureConfigFilePermissions()
+	return nil
 }
 
 // GetConfig retrieves all configuration settings as a map.
@@ -134,7 +140,7 @@ func PrepareDir(path string) error {
 	stat, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			if err := os.MkdirAll(path, 0755); err != nil {
+			if err := os.MkdirAll(path, 0700); err != nil {
 				return err
 			}
 		} else {
@@ -145,4 +151,12 @@ func PrepareDir(path string) error {
 		return ErrInvalidDirectory
 	}
 	return nil
+}
+
+func secureConfigFilePermissions() {
+	configFile := viper.ConfigFileUsed()
+	if configFile == "" {
+		return
+	}
+	_ = os.Chmod(configFile, 0600)
 }

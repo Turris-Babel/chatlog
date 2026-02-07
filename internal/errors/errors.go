@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/rs/zerolog/log"
 )
 
 type Error struct {
@@ -65,7 +66,7 @@ func Newf(cause error, code int, format string, args ...interface{}) *Error {
 	return &Error{
 		Message: fmt.Sprintf(format, args...),
 		Cause:   cause,
-		Code:    http.StatusInternalServerError,
+		Code:    code,
 	}
 }
 
@@ -111,10 +112,47 @@ func RootCause(err error) error {
 }
 
 func Err(c *gin.Context, err error) {
-	if appErr, ok := err.(*Error); ok {
-		c.JSON(appErr.Code, appErr.Error())
-		return
+	status := GetCode(err)
+	requestID := ""
+	if v, ok := c.Get("RequestID"); ok {
+		if id, ok := v.(string); ok {
+			requestID = id
+		}
 	}
 
-	c.JSON(http.StatusInternalServerError, err.Error())
+	// Never expose internal error details for 5xx responses.
+	message := http.StatusText(status)
+	if status < http.StatusInternalServerError && err != nil {
+		if appErr, ok := err.(*Error); ok && appErr.Message != "" {
+			message = appErr.Message
+		} else {
+			message = err.Error()
+		}
+	}
+	if message == "" {
+		message = "internal server error"
+	}
+
+	logEvent := log.Error().
+		Int("status", status).
+		Str("request_id", requestID)
+	if err != nil {
+		logEvent = logEvent.Err(err)
+	}
+	logEvent.Msg("request failed")
+
+	resp := gin.H{
+		"code":       statusToCode(status),
+		"message":    message,
+		"request_id": requestID,
+	}
+	c.JSON(status, resp)
+}
+
+func statusToCode(status int) string {
+	s := strings.ToLower(strings.TrimSpace(http.StatusText(status)))
+	if s == "" {
+		return "error"
+	}
+	return strings.ReplaceAll(s, " ", "_")
 }
