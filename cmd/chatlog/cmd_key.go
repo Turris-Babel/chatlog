@@ -12,9 +12,13 @@ import (
 func init() {
 	rootCmd.AddCommand(keyCmd)
 	keyCmd.Flags().IntVarP(&pid, "pid", "p", 0, "pid")
+	keyCmd.Flags().BoolVar(&imageKeyOnly, "image", false, "extract WeChat v4 V2 image AES/XOR keys via lldb and save to chatlog.json")
 }
 
-var pid int
+var (
+	pid          int
+	imageKeyOnly bool
+)
 var keyCmd = &cobra.Command{
 	Use:   "key",
 	Short: "key",
@@ -24,7 +28,12 @@ var keyCmd = &cobra.Command{
 			log.Err(err).Msg("failed to create chatlog instance")
 			return
 		}
-		ret, err := m.CommandKey(pid)
+		var ret string
+		if imageKeyOnly {
+			ret, err = m.CommandImageKey(pid)
+		} else {
+			ret, err = m.CommandKey(pid)
+		}
 		if err != nil {
 			log.Err(err).Msg("failed to get key")
 			return

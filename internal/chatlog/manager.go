@@ -12,6 +12,7 @@ import (
 	"github.com/sjzar/chatlog/internal/chatlog/database"
 	"github.com/sjzar/chatlog/internal/chatlog/http"
 	"github.com/sjzar/chatlog/internal/chatlog/mcp"
+	"github.com/sjzar/chatlog/internal/chatlog/media"
 	"github.com/sjzar/chatlog/internal/chatlog/wechat"
 	iwechat "github.com/sjzar/chatlog/internal/wechat"
 	"github.com/sjzar/chatlog/pkg/util"
@@ -126,9 +127,12 @@ func (m *Manager) StartService() error {
 		return err
 	}
 
-	// 如果是 4.0 版本，更新下 xorkey
+	// 如果是 4.0 版本，配置图片 V2 密钥并更新 xorkey
 	if m.ctx.Version == 4 {
-		go dat2img.ScanAndSetXorKey(m.ctx.DataDir)
+		media.ConfigureDat2ImgKeys(m.ctx)
+		if m.ctx.ImgXorKey == "" && m.ctx.DataDir != "" {
+			go dat2img.ScanAndSetXorKey(m.ctx.DataDir)
+		}
 	}
 
 	// 更新状态
@@ -285,6 +289,14 @@ func (m *Manager) CommandKey(pid int) (string, error) {
 	return "", fmt.Errorf("wechat process not found")
 }
 
+func (m *Manager) CommandImageKey(pid int) (string, error) {
+	aesFull, xorKey, err := media.RefreshV2ImageKeys(m.ctx, pid)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("img_aes_key=%s\nimg_aes_key_full=%s\nimg_xor_key=0x%02x", aesFull[:16], aesFull, xorKey), nil
+}
+
 func (m *Manager) CommandDecrypt(dataDir string, workDir string, key string, platform string, version int) error {
 	if dataDir == "" {
 		return fmt.Errorf("dataDir is required")
@@ -332,9 +344,12 @@ func (m *Manager) CommandHTTPServer(addr string, dataDir string, workDir string,
 	m.ctx.Version = version
 	m.ctx.AllowRemoteHTTP = allowRemote
 
-	// 如果是 4.0 版本，更新下 xorkey
-	if m.ctx.Version == 4 && m.ctx.DataDir != "" {
-		go dat2img.ScanAndSetXorKey(m.ctx.DataDir)
+	// 如果是 4.0 版本，配置图片 V2 密钥并更新 xorkey
+	if m.ctx.Version == 4 {
+		media.ConfigureDat2ImgKeys(m.ctx)
+		if m.ctx.ImgXorKey == "" && m.ctx.DataDir != "" {
+			go dat2img.ScanAndSetXorKey(m.ctx.DataDir)
+		}
 	}
 
 	// 按依赖顺序启动服务

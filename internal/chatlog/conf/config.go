@@ -9,19 +9,23 @@ type Config struct {
 }
 
 type ProcessConfig struct {
-	Type        string `mapstructure:"type" json:"type"`
-	Account     string `mapstructure:"account" json:"account"`
-	Platform    string `mapstructure:"platform" json:"platform"`
-	Version     int    `mapstructure:"version" json:"version"`
-	FullVersion string `mapstructure:"full_version" json:"full_version"`
-	DataDir     string `mapstructure:"data_dir" json:"data_dir"`
-	DataKey     string `mapstructure:"data_key" json:"data_key"`
-	APIToken    string `mapstructure:"api_token" json:"api_token"`
-	WorkDir     string `mapstructure:"work_dir" json:"work_dir"`
-	HTTPEnabled bool   `mapstructure:"http_enabled" json:"http_enabled"`
-	HTTPAddr    string `mapstructure:"http_addr" json:"http_addr"`
-	LastTime    int64  `mapstructure:"last_time" json:"last_time"`
-	Files       []File `mapstructure:"files" json:"files"`
+	Type          string            `mapstructure:"type" json:"type"`
+	Account       string            `mapstructure:"account" json:"account"`
+	Platform      string            `mapstructure:"platform" json:"platform"`
+	Version       int               `mapstructure:"version" json:"version"`
+	FullVersion   string            `mapstructure:"full_version" json:"full_version"`
+	DataDir       string            `mapstructure:"data_dir" json:"data_dir"`
+	DataKey       string            `mapstructure:"data_key" json:"data_key"`
+	DataKeys      map[string]string `mapstructure:"data_keys,omitempty" json:"data_keys,omitempty"`
+	ImgAESKey     string            `mapstructure:"img_aes_key,omitempty" json:"img_aes_key,omitempty"`
+	ImgAESKeyFull string            `mapstructure:"img_aes_key_full,omitempty" json:"img_aes_key_full,omitempty"`
+	ImgXorKey     string            `mapstructure:"img_xor_key,omitempty" json:"img_xor_key,omitempty"`
+	APIToken      string            `mapstructure:"api_token" json:"api_token"`
+	WorkDir       string            `mapstructure:"work_dir" json:"work_dir"`
+	HTTPEnabled   bool              `mapstructure:"http_enabled" json:"http_enabled"`
+	HTTPAddr      string            `mapstructure:"http_addr" json:"http_addr"`
+	LastTime      int64             `mapstructure:"last_time" json:"last_time"`
+	Files         []File            `mapstructure:"files" json:"files"`
 }
 
 type File struct {

@@ -2,25 +2,34 @@ package mcp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 
 	"github.com/sjzar/chatlog/internal/chatlog/ctx"
 	"github.com/sjzar/chatlog/internal/chatlog/database"
+	"github.com/sjzar/chatlog/internal/chatlog/media"
 	"github.com/sjzar/chatlog/internal/mcp"
 	"github.com/sjzar/chatlog/pkg/util"
+	"github.com/sjzar/chatlog/pkg/util/dat2img"
 
 	"github.com/gin-gonic/gin"
 	"github.com/rs/zerolog/log"
 )
 
 const (
-	defaultMCPQueryLimit = 100
-	maxMCPQueryLimit     = 1000
+	defaultMCPQueryLimit   = 100
+	maxMCPQueryLimit       = 1000
+	maxInlineImageBytes    = 1_200_000
+	maxAutoResolvePerQuery = 40
 )
+
+var mdImageLinkRe = regexp.MustCompile(`!\[图片\]\((https?://[^/\s)]*/image/([A-Za-z0-9_.-]+))\)`)
 
 type Service struct {
 	ctx *ctx.Context
@@ -104,6 +113,8 @@ func (s *Service) processMCP(session *mcp.Session, req *mcp.Request) {
 			ToolChatRoom,
 			ToolRecentChat,
 			ToolChatLog,
+			ToolGetImage,
+			ToolRefreshImageKey,
 		}})
 	case mcp.MethodToolsCall:
 		err = s.toolsCall(session, req)
@@ -229,10 +240,58 @@ func (s *Service) toolsCall(session *mcp.Session, req *mcp.Request) error {
 		if err != nil {
 			return fmt.Errorf("无法获取聊天记录: %v", err)
 		}
+		host := s.httpHost()
 		for _, m := range messages {
-			buf.WriteString(m.PlainText(len(talker) == 0, ""))
+			buf.WriteString(m.PlainText(len(talker) == 0, host))
 			buf.WriteString("\n")
 		}
+		enriched := s.enrichChatlogImages(buf.String())
+		buf.Reset()
+		buf.WriteString(enriched)
+	case "get_image":
+		key, exists, err := getOptionalStringArg(args, "key")
+		if err != nil || !exists || key == "" {
+			return mcp.ErrInvalidParams
+		}
+		preferThumb := getOptionalBoolArg(args, "thumbnail", false)
+		includeImage := getOptionalBoolArg(args, "include_image", true)
+		resolved, err := media.ResolveImage(s.ctx, s.db, key, preferThumb)
+		if err != nil {
+			return fmt.Errorf("无法解密图片 %s: %v", key, err)
+		}
+		metaJSON, _ := json.MarshalIndent(resolved, "", "  ")
+		contents := []mcp.Content{
+			{Type: "text", Text: string(metaJSON)},
+		}
+		if includeImage {
+			raw, rerr := os.ReadFile(resolved.Path)
+			if rerr != nil {
+				return fmt.Errorf("无法读取解密后的图片文件: %v", rerr)
+			}
+			inlineBytes, inlineMime := dat2img.CompressForInline(resolved.Path, raw, resolved.MimeType, maxInlineImageBytes)
+			contents = append(contents, mcp.Content{
+				Type:     "image",
+				Data:     base64.StdEncoding.EncodeToString(inlineBytes),
+				MimeType: inlineMime,
+			})
+		}
+		return session.WriteResponse(req, mcp.ToolsCallResponse{
+			Content: contents,
+			IsError: false,
+		})
+	case "refresh_image_key":
+		pid := util.MustAnyToInt(args["pid"])
+		aesFull, xorKey, err := media.RefreshV2ImageKeys(s.ctx, pid)
+		if err != nil {
+			return fmt.Errorf("lldb 提取图片密钥失败: %v", err)
+		}
+		out, _ := json.MarshalIndent(mcp.M{
+			"img_aes_key":      aesFull[:16],
+			"img_aes_key_full": aesFull,
+			"img_xor_key":      fmt.Sprintf("0x%02x", xorKey),
+			"verified":         true,
+		}, "", "  ")
+		buf.Write(out)
 	default:
 		return fmt.Errorf("未支持的工具: %s", callReq.Name)
 	}
@@ -313,8 +372,9 @@ func (s *Service) resourcesRead(session *mcp.Session, req *mcp.Request) error {
 		if err != nil {
 			return fmt.Errorf("无法获取聊天记录: %v", err)
 		}
+		host := s.httpHost()
 		for _, m := range messages {
-			buf.WriteString(m.PlainText(len(u.Host) == 0, ""))
+			buf.WriteString(m.PlainText(len(u.Host) == 0, host))
 			buf.WriteString("\n")
 		}
 	default:
@@ -358,6 +418,63 @@ func parseParams[T any](params interface{}) (*T, error) {
 	}
 
 	return &result, nil
+}
+
+func (s *Service) httpHost() string {
+	if s.ctx != nil && strings.TrimSpace(s.ctx.HTTPAddr) != "" {
+		return strings.TrimSpace(s.ctx.HTTPAddr)
+	}
+	return "127.0.0.1:5030"
+}
+
+func (s *Service) enrichChatlogImages(text string) string {
+	if !strings.Contains(text, "/image/") {
+		return text
+	}
+	cache := make(map[string]string)
+	resolvedCount := 0
+	return mdImageLinkRe.ReplaceAllStringFunc(text, func(match string) string {
+		sub := mdImageLinkRe.FindStringSubmatch(match)
+		if len(sub) != 3 {
+			return match
+		}
+		imgURL, key := sub[1], sub[2]
+		if note, ok := cache[key]; ok {
+			return fmt.Sprintf("![图片](%s) %s", imgURL, note)
+		}
+		if resolvedCount >= maxAutoResolvePerQuery {
+			return fmt.Sprintf("![图片](%s) [image_key=%s | 可调用 get_image 查看]", imgURL, key)
+		}
+		resolvedCount++
+		res, err := media.ResolveImage(s.ctx, s.db, key, false)
+		if err != nil {
+			note := fmt.Sprintf("[image_key=%s | 未解密: %v]", key, err)
+			cache[key] = note
+			return fmt.Sprintf("![图片](%s) %s", imgURL, note)
+		}
+		kind := "原图"
+		if res.IsThumbnail {
+			kind = "缩略图"
+		}
+		dim := ""
+		if res.Width > 0 && res.Height > 0 {
+			dim = fmt.Sprintf(" %dx%d", res.Width, res.Height)
+		}
+		note := fmt.Sprintf("[%s%s | local_path=%s | image_key=%s]", kind, dim, res.Path, res.Key)
+		cache[key] = note
+		return fmt.Sprintf("![图片](%s) %s", imgURL, note)
+	})
+}
+
+func getOptionalBoolArg(args mcp.M, key string, defaultVal bool) bool {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return defaultVal
+	}
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	return defaultVal
 }
 
 func getOptionalStringArg(args mcp.M, key string) (string, bool, error) {

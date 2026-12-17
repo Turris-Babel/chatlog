@@ -56,7 +56,7 @@ var (
 
 	ToolChatLog = mcp.Tool{
 		Name:        "chatlog",
-		Description: "查询特定时间或时间段内与特定联系人或群组的聊天记录。当用户需要回顾过去的对话内容、查找特定信息或想了解与某人/某群的历史交流时使用此工具。",
+		Description: "查询特定时间或时间段内与特定联系人或群组的聊天记录。当用户需要回顾过去的对话内容、查找特定信息或想了解与某人/某群的历史交流时使用此工具。聊天记录中的图片会自动解密并附带本地高清原图路径，也可调用 get_image 直接查看图片内容。",
 		InputSchema: mcp.ToolSchema{
 			Type: "object",
 			Properties: mcp.M{
@@ -70,6 +70,43 @@ var (
 				},
 			},
 			Required: []string{"time", "talker"},
+		},
+	}
+
+	ToolGetImage = mcp.Tool{
+		Name:        "get_image",
+		Description: "获取并解密微信聊天记录中的图片（支持 WeChat v4 V1/V2 AES+XOR 加密及 WXGF/HEVC 无损解码，必要时通过 lldb 自动提取 V2 密钥）。传入 chatlog 返回的图片 key/MD5 或图片链接，返回本地解密原图路径及内联图片内容。",
+		InputSchema: mcp.ToolSchema{
+			Type: "object",
+			Properties: mcp.M{
+				"key": mcp.M{
+					"type":        "string",
+					"description": "图片 key/MD5 或完整图片 URL（例如 62772615cbac707ca6012104b09d6750 或 http://127.0.0.1:5030/image/62772615cbac707ca6012104b09d6750）。",
+				},
+				"thumbnail": mcp.M{
+					"type":        "boolean",
+					"description": "是否强制读取缩略图；默认为 false（优先返回高清原图，若原图未下载则自动回退到缩略图）。",
+				},
+				"include_image": mcp.M{
+					"type":        "boolean",
+					"description": "是否在 MCP 结果中内联 ImageContent；默认为 true。",
+				},
+			},
+			Required: []string{"key"},
+		},
+	}
+
+	ToolRefreshImageKey = mcp.Tool{
+		Name:        "refresh_image_key",
+		Description: "使用 lldb 只读附加到正在运行的 WeChat 进程，动态定位 wechat.dylib 偏移并提取/验证 WeChat v4 V2 图片解密密钥（img_aes_key / img_xor_key），写入 ~/.chatlog/chatlog.json。",
+		InputSchema: mcp.ToolSchema{
+			Type: "object",
+			Properties: mcp.M{
+				"pid": mcp.M{
+					"type":        "integer",
+					"description": "可选，WeChat 进程 PID；不传时自动检测正在运行的 WeChat。",
+				},
+			},
 		},
 	}
 

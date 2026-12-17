@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjzar/chatlog/internal/chatlog/media"
 	"github.com/sjzar/chatlog/internal/errors"
 	"github.com/sjzar/chatlog/pkg/util"
 	"github.com/sjzar/chatlog/pkg/util/dat2img"
@@ -284,7 +285,31 @@ func (s *Service) GetSessions(c *gin.Context) {
 }
 
 func (s *Service) GetImage(c *gin.Context) {
-	s.GetMedia(c, "image")
+	key := c.Param("key")
+	if key == "" {
+		errors.Err(c, errors.InvalidArg("key"))
+		return
+	}
+	preferThumb := c.Query("thumbnail") == "1" || strings.EqualFold(c.Query("thumbnail"), "true")
+	resolved, err := media.ResolveImage(s.ctx, s.db, key, preferThumb)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			errors.Err(c, errors.New(err, http.StatusNotFound, err.Error()))
+			return
+		}
+		errors.Err(c, err)
+		return
+	}
+	if c.Query("info") != "" {
+		c.JSON(http.StatusOK, resolved)
+		return
+	}
+	data, err := os.ReadFile(resolved.Path)
+	if err != nil {
+		errors.Err(c, err)
+		return
+	}
+	c.Data(http.StatusOK, resolved.MimeType, data)
 }
 
 func (s *Service) GetVideo(c *gin.Context) {
@@ -357,7 +382,8 @@ func (s *Service) HandleDatFile(c *gin.Context, path string) {
 	}
 	out, ext, err := dat2img.Dat2Image(b)
 	if err != nil {
-		c.File(path)
+		log.Warn().Err(err).Str("path", path).Msg("Failed to decrypt WeChat dat image")
+		errors.Err(c, err)
 		return
 	}
 
@@ -370,8 +396,10 @@ func (s *Service) HandleDatFile(c *gin.Context, path string) {
 		c.Data(http.StatusOK, "image/gif", out)
 	case "bmp":
 		c.Data(http.StatusOK, "image/bmp", out)
+	case "webp":
+		c.Data(http.StatusOK, "image/webp", out)
 	default:
-		c.File(path)
+		c.Data(http.StatusOK, dat2img.ExtToMime(ext), out)
 	}
 }
 

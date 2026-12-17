@@ -21,14 +21,18 @@ type Context struct {
 	History map[string]conf.ProcessConfig
 
 	// 微信账号相关状态
-	Account     string
-	Platform    string
-	Version     int
-	FullVersion string
-	DataDir     string
-	DataKey     string
-	APIToken    string
-	DataUsage   string
+	Account       string
+	Platform      string
+	Version       int
+	FullVersion   string
+	DataDir       string
+	DataKey       string
+	DataKeys      map[string]string
+	ImgAESKey     string
+	ImgAESKeyFull string
+	ImgXorKey     string
+	APIToken      string
+	DataUsage     string
 
 	// 工作目录相关状态
 	WorkDir   string
@@ -86,6 +90,10 @@ func (c *Context) SwitchHistory(account string) {
 		c.Version = history.Version
 		c.FullVersion = history.FullVersion
 		c.DataKey = history.DataKey
+		c.DataKeys = history.DataKeys
+		c.ImgAESKey = history.ImgAESKey
+		c.ImgAESKeyFull = history.ImgAESKeyFull
+		c.ImgXorKey = history.ImgXorKey
 		c.APIToken = history.APIToken
 		c.DataDir = history.DataDir
 		c.WorkDir = history.WorkDir
@@ -97,6 +105,10 @@ func (c *Context) SwitchHistory(account string) {
 		c.Version = 0
 		c.FullVersion = ""
 		c.DataKey = ""
+		c.DataKeys = nil
+		c.ImgAESKey = ""
+		c.ImgAESKeyFull = ""
+		c.ImgXorKey = ""
 		c.APIToken = ""
 		c.DataDir = ""
 		c.WorkDir = ""
@@ -201,20 +213,35 @@ func generateAPIToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+func (c *Context) SetImageKeys(aesKeyFull string, xorKey byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(aesKeyFull) >= 16 {
+		c.ImgAESKey = aesKeyFull[:16]
+		c.ImgAESKeyFull = aesKeyFull
+	}
+	c.ImgXorKey = fmt.Sprintf("0x%02x", xorKey)
+	c.UpdateConfig()
+}
+
 // 更新配置
 func (c *Context) UpdateConfig() {
 	pconf := conf.ProcessConfig{
-		Type:        "wechat",
-		Account:     c.Account,
-		Platform:    c.Platform,
-		Version:     c.Version,
-		FullVersion: c.FullVersion,
-		DataDir:     c.DataDir,
-		DataKey:     c.DataKey,
-		APIToken:    c.APIToken,
-		WorkDir:     c.WorkDir,
-		HTTPEnabled: c.HTTPEnabled,
-		HTTPAddr:    c.HTTPAddr,
+		Type:          "wechat",
+		Account:       c.Account,
+		Platform:      c.Platform,
+		Version:       c.Version,
+		FullVersion:   c.FullVersion,
+		DataDir:       c.DataDir,
+		DataKey:       c.DataKey,
+		DataKeys:      c.DataKeys,
+		ImgAESKey:     c.ImgAESKey,
+		ImgAESKeyFull: c.ImgAESKeyFull,
+		ImgXorKey:     c.ImgXorKey,
+		APIToken:      c.APIToken,
+		WorkDir:       c.WorkDir,
+		HTTPEnabled:   c.HTTPEnabled,
+		HTTPAddr:      c.HTTPAddr,
 	}
 	conf := c.conf.GetConfig()
 	conf.UpdateHistory(c.Account, pconf)

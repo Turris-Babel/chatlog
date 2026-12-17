@@ -617,23 +617,64 @@ func (ds *DataSource) GetSessions(ctx context.Context, key string, limit, offset
 	return sessions, nil
 }
 
+func (ds *DataSource) resolveHardlinkTable(ctx context.Context, db *sql.DB, _type string) (string, error) {
+	var candidates []string
+	switch _type {
+	case "image":
+		candidates = []string{"image_hardlink_info_v4", "image_hardlink_info_v3"}
+	case "video":
+		candidates = []string{"video_hardlink_info_v4", "video_hardlink_info_v3"}
+	case "file":
+		candidates = []string{"file_hardlink_info_v4", "file_hardlink_info_v3"}
+	default:
+		return "", errors.MediaTypeUnsupported(_type)
+	}
+	for _, table := range candidates {
+		var name string
+		err := db.QueryRowContext(
+			ctx,
+			"SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?",
+			table,
+		).Scan(&name)
+		if err == nil && name != "" {
+			return table, nil
+		}
+	}
+	return candidates[len(candidates)-1], nil
+}
+
+func imageCandidateRank(name string) int {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.HasSuffix(lower, "_h.dat"):
+		return 0
+	case !strings.HasSuffix(lower, "_t.dat") && !strings.HasSuffix(lower, "_c.dat"):
+		return 1
+	case strings.HasSuffix(lower, "_c.dat"):
+		return 2
+	default:
+		return 3
+	}
+}
+
 func (ds *DataSource) GetMedia(ctx context.Context, _type string, key string) (*model.Media, error) {
 	if key == "" {
 		return nil, errors.ErrKeyEmpty
 	}
 
-	var table string
-	switch _type {
-	case "image":
-		table = "image_hardlink_info_v3"
-	case "video":
-		table = "video_hardlink_info_v3"
-	case "file":
-		table = "file_hardlink_info_v3"
-	case "voice":
+	if _type == "voice" {
 		return ds.GetVoice(ctx, key)
-	default:
-		return nil, errors.MediaTypeUnsupported(_type)
+	}
+
+	// 执行查询
+	db, err := ds.dbm.GetDB(Media)
+	if err != nil {
+		return nil, err
+	}
+
+	table, err := ds.resolveHardlinkTable(ctx, db, _type)
+	if err != nil {
+		return nil, err
 	}
 
 	query := fmt.Sprintf(`
@@ -654,11 +695,6 @@ func (ds *DataSource) GetMedia(ctx context.Context, _type string, key string) (*
 	query += " WHERE f.md5 = ? OR f.file_name LIKE ? || '%'"
 	args := []interface{}{key, key}
 
-	// 执行查询
-	db, err := ds.dbm.GetDB(Media)
-	if err != nil {
-		return nil, err
-	}
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, errors.QueryFailed(query, err)
@@ -666,6 +702,7 @@ func (ds *DataSource) GetMedia(ctx context.Context, _type string, key string) (*
 	defer rows.Close()
 
 	var media *model.Media
+	bestRank := 999
 	for rows.Next() {
 		var mediaV4 model.MediaV4
 		err := rows.Scan(
@@ -680,12 +717,18 @@ func (ds *DataSource) GetMedia(ctx context.Context, _type string, key string) (*
 			return nil, errors.ScanRowFailed(err)
 		}
 		mediaV4.Type = _type
-		media = mediaV4.Wrap()
+		cand := mediaV4.Wrap()
 
-		// 跳过缩略图
-		if _type == "image" && !strings.Contains(media.Name, "_t") {
-			break
+		if _type == "image" {
+			rank := imageCandidateRank(cand.Name)
+			if media == nil || rank < bestRank || (rank == bestRank && cand.Size > media.Size) {
+				media = cand
+				bestRank = rank
+			}
+			continue
 		}
+		media = cand
+		break
 	}
 
 	if media == nil {
